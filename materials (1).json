@@ -1,0 +1,30 @@
+[
+  {
+    "name": "Magnetite Fe3O4",
+    "Ms_kA_m": 480,
+    "K_kJ_m3": 20,
+    "rho_kg_m3": 5170,
+    "note": "PLACEHOLDER. Bulk Ms (about 92 emu/g); nanoparticle Ms is usually lower. K is a typical effective value; bulk K1 is about -11 kJ/m3 (cubic)."
+  },
+  {
+    "name": "Iron (bcc) Fe",
+    "Ms_kA_m": 1710,
+    "K_kJ_m3": 48,
+    "rho_kg_m3": 7874,
+    "note": "PLACEHOLDER. Bulk Ms (about 218 emu/g) and K1; an oxide shell lowers the measured Ms."
+  },
+  {
+    "name": "Cobalt Co",
+    "Ms_kA_m": 1400,
+    "K_kJ_m3": 450,
+    "rho_kg_m3": 8900,
+    "note": "PLACEHOLDER. Bulk hcp values (about 160 emu/g); fcc Co nanoparticles have a much smaller K."
+  },
+  {
+    "name": "Nickel Ni",
+    "Ms_kA_m": 485,
+    "K_kJ_m3": 5,
+    "rho_kg_m3": 8908,
+    "note": "PLACEHOLDER. Bulk Ms (about 55 emu/g); effective K depends on shape and strain."
+  }
+]

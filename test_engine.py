@@ -97,6 +97,25 @@ def main():
     results.append(check("area stops growing as H^2 at high field",
                          np.log(met[-1]["area"] / met[-2]["area"]) / np.log(90 / 60) < 1.5))
 
+    # 8. Inverse problem: K -> Hc -> solve -> the same K comes back
+    sK = eng.Sample(Ms=4.8e5, K=7.7e3, D_mean=20e-9, sigma=0.25, rho=5170.0)
+    hc_true = eng.run_vsm(sK, 1 / MU0, 474.0, steps=4000).metrics["Hc"]
+    sol = eng.solve_K_for_Hc(4.8e5, hc_true, 20e-9, 0.25, 5170.0, loop_time=474.0)
+    err = abs(sol["K"] / 7.7e3 - 1)
+    results.append(check("Hc -> K solver recovers the K that made the loop", sol["status"] == "ok" and err < 0.01,
+                         f"K = {sol['K']/1e3:.3f} kJ/m3, error {err*100:.2f}%"))
+
+    # 9. Hc rises monotonically with K (so each Hc has one K)
+    hcs = [eng.run_vsm(eng.Sample(Ms=4.8e5, K=k, D_mean=20e-9, sigma=0.25, rho=5170.0), 1 / MU0, 474.0, steps=4000).metrics["Hc"]
+           for k in np.geomspace(2e3, 2e5, 8)]
+    results.append(check("Hc increases monotonically with K", bool(np.all(np.diff(hcs) > 0))))
+
+    # 10. VSM field grid is converged: doubling the points changes Hc and Mr by < 1%
+    a1 = eng.run_vsm(sK, 1 / MU0, 474.0, steps=8000).metrics
+    a2 = eng.run_vsm(sK, 1 / MU0, 474.0, steps=16000).metrics
+    d = max(abs(a1["Hc"] / a2["Hc"] - 1), abs(a1["mr"] / a2["mr"] - 1))
+    results.append(check("VSM field grid converged (Hc, Mr)", d < 0.01, f"max change {d*100:.2f}%"))
+
     print(f"\n{sum(results)}/{len(results)} checks passed")
     return all(results)
 

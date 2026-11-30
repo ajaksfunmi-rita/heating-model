@@ -259,17 +259,30 @@ def ac_field(H_amp: float, freq: float, cycles: int = 3, steps_per_cycle: int = 
     return t, H, loop
 
 
-def vsm_field(H_max: float, loop_time: float, steps: int = 3000):
-    """0 -> +Hmax -> -Hmax -> +Hmax at constant sweep rate. The loop is the last two legs."""
+def vsm_field(H_max: float, loop_time: float, steps: int = 3000, H_scale: float | None = None):
+    """
+    0 -> +Hmax -> -Hmax -> +Hmax at constant sweep rate (as a VSM does). The loop is the last two legs.
+
+    The field points are spaced finely near H = 0 and coarsely near +-Hmax (an asinh grid with
+    scale H_scale). Switching happens at fields of the order of the anisotropy field, which is
+    usually far below Hmax, and a uniform grid there over-estimates Hc and Mr. Time still follows
+    the constant sweep rate, so only the sampling changes, not the physics.
+    """
     rate = 4.0 * H_max / loop_time
-    knots = np.array([0.0, H_max, -H_max, H_max])
-    seg = np.abs(np.diff(knots))
-    cum = np.concatenate([[0.0], np.cumsum(seg)])
-    s = np.linspace(0.0, cum[-1], steps + 1)
-    H = np.interp(s, cum, knots)
+    if H_scale is None or H_scale <= 0 or H_scale >= H_max:
+        H_scale = H_max                                      # nearly uniform
+    a = np.arcsinh(H_max / H_scale)
+    n_leg = max(steps // 4, 50)
+    u = np.linspace(-1.0, 1.0, 2 * n_leg + 1)
+    leg = H_scale * np.sinh(a * u)                           # -Hmax -> +Hmax, dense near 0
+    first = leg[n_leg:]                                      # 0 -> +Hmax
+    down = leg[::-1][1:]                                     # +Hmax -> -Hmax
+    up = leg[1:]                                             # -Hmax -> +Hmax
+    H = np.concatenate([first, down, up])
+    s = np.concatenate([[0.0], np.cumsum(np.abs(np.diff(H)))])
     t = s / rate
-    start = int(np.searchsorted(s, H_max))
-    return t, H, slice(start, steps + 1)
+    start = len(first) - 1
+    return t, H, slice(start, len(H))
 
 
 # --------------------------------------------------------------------------
@@ -320,8 +333,8 @@ def run_ac(sample: Sample, H_amp: float, freq: float, cycles: int = 3,
 
 
 def run_vsm(sample: Sample, H_max: float, loop_time: float = 600.0,
-            steps: int = 3000, n_sizes: int = 61, n_angles: int = 16) -> Run:
-    t, H, loop = vsm_field(H_max, loop_time, steps)
+            steps: int = 8000, n_sizes: int = 61, n_angles: int = 16) -> Run:
+    t, H, loop = vsm_field(H_max, loop_time, steps, H_scale=0.25 * sample.Hk)
     m = simulate(sample, t, H, n_sizes, n_angles)
     met = loop_metrics(H[loop], m[loop], sample.Ms)
     return Run("vsm", t, H, m * sample.Ms, loop, met, None)
@@ -345,3 +358,53 @@ def regime(sample: Sample, t_meas: float) -> dict:
         z = (math.log(D_B) - math.log(sample.D_mean) - 3 * sample.sigma ** 2) / (math.sqrt(2) * sample.sigma)
         blocked = 0.5 * math.erfc(z)
     return dict(xi=xi0, tau=math.exp(min(xi0, 700.0)) / sample.f0, D_block=D_B, blocked_fraction=blocked)
+
+
+# --------------------------------------------------------------------------
+# Inverse problem: coercivity in, anisotropy out
+# --------------------------------------------------------------------------
+def solve_K_for_Hc(Ms: float, Hc_target: float, D_mean: float, sigma: float, rho: float,
+                   T: float = 300.0, f0: float = 1e9, H_max: float = 1.0 / MU0,
+                   loop_time: float = 600.0, rel_tol: float = 0.003, steps: int = 4000) -> dict:
+    """
+    Find the effective anisotropy K that makes the simulated VSM loop have coercivity Hc_target (A/m).
+
+    Why this works: with Ms, the particle sizes, T and the sweep fixed, Hc rises steadily with K
+    (a higher barrier and a higher anisotropy field both make the moments harder to reverse), so
+    there is one K for each reachable Hc. It is found by bracketing on a log grid, then bisection.
+
+    K is searched up to the value where 0.48 Hk (the random-axis Stoner-Wohlfarth coercivity)
+    reaches H_max; beyond that the sweep no longer saturates the sample and Hc stops being a clean
+    function of K.
+
+    Returns K (J/m^3), the achieved Hc, and a status:
+        "ok"         K found within rel_tol
+        "too_small"  Hc_target is below what the model gives even for tiny K
+        "too_large"  Hc_target needs a K whose loop the sweep cannot saturate
+    """
+    def hc_of(K):
+        s = Sample(Ms=Ms, K=K, D_mean=D_mean, sigma=sigma, rho=rho, T=T, f0=f0)
+        return run_vsm(s, H_max, loop_time, steps=steps).metrics["Hc"]
+
+    K_hi = MU0 * Ms * H_max / 1.92                           # 0.48 Hk = H_max / 2: the sweep still saturates the loop
+    K_lo = max(K_hi * 1e-4, 10.0)
+    grid = np.geomspace(K_lo, K_hi, 13)
+    hcs = [hc_of(K) for K in grid]
+    if Hc_target <= hcs[0]:
+        return dict(K=float(grid[0]), Hc=float(hcs[0]), status="too_small")
+    if Hc_target >= hcs[-1]:
+        return dict(K=float(grid[-1]), Hc=float(hcs[-1]), status="too_large")
+    i = int(np.searchsorted(hcs, Hc_target))
+    a, b = math.log(grid[i - 1]), math.log(grid[i])
+    hc_mid = hcs[i]
+    for _ in range(40):
+        m = 0.5 * (a + b)
+        hc_mid = hc_of(math.exp(m))
+        if hc_mid < Hc_target:
+            a = m
+        else:
+            b = m
+        if b - a < rel_tol:
+            break
+    K = math.exp(0.5 * (a + b))
+    return dict(K=float(K), Hc=float(hc_of(K)), status="ok")
